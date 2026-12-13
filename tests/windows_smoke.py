@@ -9,19 +9,27 @@ import logging
 import os
 from pathlib import Path
 import stat
+import subprocess
 import sys
 import tomllib
 
 
-OWNER = "yi-lite-free-1.2"
-ROOT_NAME = "YiLite12"
+OWNER = "yi-lite-free-1.3"
+ROOT_NAME = "YiLite13"
 EPISODE = "第八期制作交接单"
 SEEDS = {
     "外拍午餐.md": "f5d9361be1d66f4c1a2fd070641fb0372f6334e0969aaf00834e3432a473fb9d",
     "摄影棚器材.md": "8e20ef28e354dace86704ed60a4a195410523d9a07fcff38ef54dbcac7113914",
-    EPISODE + ".md": "2e88550b3021eafc4cde9a90ce5f2ba11c7d9f0906d5c735e5385f6083c7a424",
+    EPISODE + ".md": "d70a0d7bd46c76622b375ca4179f2a658d79b2ad8c1cd717d229e7c8fe5f6b65",
 }
 TOOLS = {"search_notes": True, "read_note": True, "propose_save": False, "save_status": True}
+TOOL_ARGUMENTS = {
+    "search_notes": {"query"},
+    "read_note": {"title", "expected_sha256", "offset"},
+    "propose_save": {"title", "body", "expected_sha256"},
+    "save_status": {"request_id"},
+}
+EPISODE_QUERY = "查第八期，继续剪片"
 SYNTHETIC_TITLE = "虚构的综合记录"
 SHORT_BODY = "这篇虚构记录已经缩短。只记下周三整理织物样册和纸质收据。\n"
 TAIL_HEADING = "深海热液区的盲虾摄影标定"
@@ -123,30 +131,35 @@ def preflight():
         check(not any(changes.iterdir()), "fresh_receipts")
     notes = plain(plain(root / "Vault", directory=True) / "我的笔记", directory=True)
     originals = seed_snapshot(notes, SEEDS)
-    for filename in ("shared.py", "lite.py", "config.json"):
+    for filename in ("shared.py", "lite.py", "privacy.py", "config.json"):
         plain(root / filename)
     plain(root / "downloads", directory=True)
     workspace = plain(root / "Workspace", directory=True)
+    generic = plain(workspace / ".mcp.json")
+    plain(workspace / ("yilite.cmd" if sys.platform == "win32" else "yilite"))
     codex = plain(plain(workspace / ".codex", directory=True) / "config.toml")
     antigravity = plain(plain(workspace / ".agents", directory=True) / "mcp_config.json")
+    generic_servers = json.loads(generic.read_text("utf-8"))["mcpServers"]
     codex_servers = tomllib.loads(codex.read_text("utf-8"))["mcp_servers"]
     antigravity_servers = json.loads(antigravity.read_text("utf-8"))["mcpServers"]
-    expected = {
-        "yilite": {
-            "command": str(python),
-            "args": ["-I", "-B", "-X", "utf8", str(plain(root / "server.py"))],
-        }
-    }
-    check(codex_servers == antigravity_servers == expected, "workspace_configs")
-    return root, notes, originals, (codex_servers["yilite"], antigravity_servers["yilite"])
+    plain(root / "server.py")
+    program = ("import os,runpy,sys; os.dup2(os.open(os.devnull,os.O_WRONLY),2); "
+               "runpy.run_path(os.path.join(os.path.dirname(sys.prefix),'server.py'),run_name='__main__')")
+    expected = {"command": str(python), "args": ["-I", "-B", "-X", "utf8", "-c", program]}
+    for configs in (generic_servers, codex_servers, antigravity_servers):
+        check(set(configs) == {"yilite"}, "workspace_configs")
+        launch = configs["yilite"].copy()
+        check(launch.pop("type", "stdio") == "stdio" and launch == expected, "workspace_configs")
+    generic_entry = {key: generic_servers["yilite"][key] for key in expected}
+    return root, notes, originals, workspace, generic_entry
 
 
 @asynccontextmanager
-async def connect(entry):
+async def connect(entry, workspace):
     from mcp import ClientSession, StdioServerParameters
     from mcp.client.stdio import stdio_client
 
-    params = StdioServerParameters(**entry, encoding="utf-8", encoding_error_handler="strict")
+    params = StdioServerParameters(**entry, cwd=str(workspace), encoding="utf-8", encoding_error_handler="strict")
     with open(os.devnull, "w", encoding="utf-8") as quiet:
         async with stdio_client(params, errlog=quiet) as pipes:
             async with ClientSession(*pipes, read_timeout_seconds=timedelta(seconds=115)) as client:
@@ -158,11 +171,65 @@ async def connect(entry):
                 }
                 check(len(listing.tools) == len(TOOLS) and actual == TOOLS and not listing.nextCursor,
                       "tool_surface")
+                check({tool.name: set(tool.inputSchema["properties"]) for tool in listing.tools}
+                      == TOOL_ARGUMENTS, "tool_arguments")
                 yield client
 
 
-async def call(client, name, session=None, **arguments):
+def cli_once(workspace, tool, arguments, *, expect_ok=True, private_values=()):
+    windows = sys.platform == "win32"
+    if windows:
+        shell = Path(os.environ["SystemRoot"]) / "System32" / "cmd.exe"
+        argv = [str(shell), "/d", "/s", "/c", r".\yilite.cmd"]
+    else:
+        argv = ["./yilite"]
+    allowed = {"SYSTEMROOT", "WINDIR", "SYSTEMDRIVE", "COMSPEC", "PATH", "PATHEXT", "LOCALAPPDATA",
+               "HOME", "LANG", "LC_ALL", "TEMP", "TMP", "TMPDIR", "PROCESSOR_ARCHITECTURE"}
+    environment = {key: value for key, value in os.environ.items() if key.upper() in allowed}
+    request = json.dumps({"tool": tool, "arguments": arguments}, ensure_ascii=False) + "\n"
+    process = subprocess.run(argv, cwd=workspace, input=request.encode("utf-8"), capture_output=True,
+                             env=environment, timeout=115)
+    output = process.stdout.decode("utf-8")
+    lines = output.split("\n")
+    check(len(lines) == 2 and lines[0] and not lines[1], "cli_single_json_line")
+    response = json.loads(lines[0])
+    check(isinstance(response, dict) and response.get("ok") is expect_ok, "cli_result")
+    check(process.returncode == 0, "cli_protocol_exit")
+    if private_values:
+        require_private(response, private_values)
+        require_private(process.stderr.decode("utf-8", "replace"), private_values)
+    return response
+
+
+async def cli(workspace, tool, *, expect_ok=True, private_values=(), **arguments):
+    return await asyncio.to_thread(cli_once, workspace, tool, arguments, expect_ok=expect_ok,
+                                   private_values=private_values)
+
+
+def require_private(payload, private_values):
+    forbidden = [form.casefold() for value in private_values
+                 for form in (value, json.dumps(value, ensure_ascii=False)[1:-1])]
+    remaining = [payload]
+    while remaining:
+        value = remaining.pop()
+        if isinstance(value, dict):
+            remaining.extend(value)
+            remaining.extend(value.values())
+        elif isinstance(value, (list, tuple)):
+            remaining.extend(value)
+        elif isinstance(value, str):
+            text = value.casefold()
+            check(all(term not in text for term in forbidden), "sensitive_response_leak")
+
+
+def without_session(payload):
+    return {name: value for name, value in payload.items() if name != "session"}
+
+
+async def call(client, name, session=None, *, private_values=(), **arguments):
     result = await client.call_tool(name, arguments)
+    if private_values:
+        require_private(result.model_dump(mode="json"), private_values)
     check(not result.isError, name + "_transport")
     payload = result.structuredContent
     if payload is None:
@@ -190,10 +257,10 @@ async def read_short(client, session, title, version, raw):
     check(page["next_offset"] is None and page["body"] == raw.decode("utf-8-sig"), "short_note_readback")
 
 
-async def search(client, query, stage, session=None):
+async def search(client, query, stage, session=None, *, private_values=()):
     total_writes = 0
     for turn in range(6):
-        result = await call(client, "search_notes", session, query=query)
+        result = await call(client, "search_notes", session, query=query, private_values=private_values)
         session = result["session"]
         if result.get("ok") is not True:
             error = result.get("error")
@@ -222,7 +289,7 @@ async def search(client, query, stage, session=None):
 
 
 async def search_episode(client, originals, *, session=None, skipped=0):
-    result, writes = await search(client, "查第八期，继续剪片", "episode_search", session)
+    result, writes = await search(client, EPISODE_QUERY, "episode_search", session)
     check(result["skipped_count"] >= skipped and writes == 0, "episode_index_state")
     hit = result["matches"][0]
     name = EPISODE + ".md"
@@ -330,10 +397,13 @@ async def require_receipt(client, session, receipt, *, current_matches):
     check(actual == expected, "save_receipt")
 
 
-async def propose_and_confirm(client, session, shared, notes, expected_notes, expected_version, body):
+async def propose_and_confirm(client, session, shared, notes, expected_notes, expected_version, body, *, workspace=None):
     version = sha256(body.encode("utf-8"))
-    proposal = await call(client, "propose_save", session, title=SYNTHETIC_TITLE,
-                          body=body, expected_sha256=expected_version)
+    arguments = {"title": SYNTHETIC_TITLE, "body": body, "expected_sha256": expected_version}
+    if workspace is None:
+        proposal = await call(client, "propose_save", session, **arguments)
+    else:
+        proposal = await cli(workspace, "propose_save", **arguments)
     receipt = {k: v for k, v in proposal.items() if k not in {"ok", "session"}}
     check(
         proposal.get("ok") is True and isinstance(receipt.get("created_utc"), str)
@@ -388,10 +458,110 @@ async def search_last_seed(client, session, expected_notes):
     await read_short(client, session, LAST_TITLE, version, LAST_BODY.encode("utf-8"))
 
 
-async def verify(root, notes, originals, entries):
+async def verify_cli_seed(workspace, client, session):
+    recalled = await cli(workspace, "search_notes", query=EPISODE_QUERY)
+    version = SEEDS[EPISODE + ".md"]
+    check(recalled["result"] == "HITS" and recalled["pending_chunks"] == 0
+          and recalled["matches"][0]["title"] == EPISODE
+          and recalled["matches"][0]["sha256"] == version, "cli_seed_search")
+    args = {"title": EPISODE, "expected_sha256": version, "offset": 0}
+    standalone = await cli(workspace, "read_note", **args)
+    reference = await call(client, "read_note", session, **args)
+    check(without_session(standalone) == without_session(reference), "cli_seed_version")
+    blocked = await cli(workspace, "decide", expect_ok=False)
+    check(blocked.get("error") == "unknown_tool", "cli_tool_allowlist")
+
+
+def privacy_fixture(notes, expected_notes):
+    mail = "smoke-mail" + "@" + "example.invalid"
+    posix_home = "/" + "/".join(("Users", "SyntheticSmokeAccount", "scratch"))
+    windows_home = "\\".join(("C:", "Users", "SyntheticSmokeAccount", "scratch"))
+    phone = "+1-" + "202-" + "555-" + "0146"
+    credential = "fixture_" + "8Zd42K1x17" + "CJm03PR8e"
+    values = (mail, posix_home, windows_home, phone, credential)
+    title = "虚构的陨石显微镜记录"
+    public_line = "陨石显微镜的十字标尺用橙色校准片对齐。"
+    trailing_line = "校准片存放在虚构样本柜的第二格。"
+    sensitive_lines = [
+        f"联系邮箱：{mail}",
+        f"临时目录 {posix_home}",
+        f"临时目录 {windows_home}",
+        f"联系电话：{phone}",
+        f"API_KEY: {credential}",
+        "联调位置 /" + "sandbox-demo/item/result",
+        "AWS_" + "SECRET_ACCESS_KEY=" + credential,
+        "access_token:",
+        credential,
+        "ValueError: " + credential,
+    ]
+    body = "\n".join((public_line, *sensitive_lines, trailing_line, ""))
+    masked = "\n".join((public_line, *("[已脱敏]" for _ in sensitive_lines), trailing_line, ""))
+    hidden_title = f"虚构名单 {mail}"
+    hidden_body = "鸢尾纸飞机竞赛的检录桌在蓝色展架旁边。\n"
+    for name, text in ((title, body), (hidden_title, hidden_body)):
+        filename = name + ".md"
+        raw = text.encode("utf-8")
+        with (notes / filename).open("xb") as stream:
+            stream.write(raw)
+        expected_notes[filename] = sha256(raw)
+    return title, body, masked, hidden_title, values
+
+
+async def verify_privacy(workspace, client, session, root, notes, expected_notes):
+    title, body, masked, hidden_title, values = privacy_fixture(notes, expected_notes)
+    version = expected_notes[title + ".md"]
+    hidden_version = expected_notes[hidden_title + ".md"]
+    query = "陨石显微镜的十字标尺用什么颜色的校准片？"
+    result, _ = await search(client, query, "privacy_search", session, private_values=values)
+    check(result["skipped_count"] == 3
+          and result["skipped"] == {"invalid_utf8": 1, "too_large": 1, "private_title": 1}
+          and any(hit.get("title") == title and hit.get("sha256") == version
+                  for hit in result["matches"]), "sanitized_note_search")
+    hidden_result, _ = await search(client, "鸢尾纸飞机竞赛的检录桌在哪？", "hidden_title_search",
+                                    session, private_values=values)
+    check(all(hit.get("sha256") != hidden_version for hit in hidden_result["matches"]), "private_title_not_indexed")
+    standalone = await cli(workspace, "search_notes", query=query, private_values=values)
+    check(any(hit.get("title") == title and hit.get("sha256") == version
+              for hit in standalone["matches"]), "cli_sanitized_note_search")
+    indexed = json.loads(plain(root / "data" / "personal.json").read_text("utf-8"))
+    check(len(indexed) == 1003 and version in indexed.values() and hidden_version not in indexed.values(),
+          "private_title_not_in_index")
+
+    args = {"title": title, "expected_sha256": version, "offset": 0}
+    redacted = await call(client, "read_note", session, private_values=values, **args)
+    cli_redacted = await cli(workspace, "read_note", private_values=values, **args)
+    check(redacted.get("ok") is True and redacted.get("redacted") is True
+          and redacted.get("sha256") == version and redacted.get("body") == masked
+          and redacted.get("next_offset") is None, "whole_sensitive_lines_masked")
+    check(without_session(cli_redacted) == without_session(redacted), "cli_sanitized_note_read")
+    check(sha256(masked.encode("utf-8")) != version, "original_version_retained")
+    args = {"title": hidden_title, "expected_sha256": hidden_version, "offset": 0}
+    denied = await call(client, "read_note", session, private_values=values, **args)
+    cli_denied = await cli(workspace, "read_note", expect_ok=False, private_values=values, **args)
+    check(denied.get("ok") is False and denied.get("error") == "private_title"
+          and without_session(cli_denied) == without_session(denied), "private_title_read_denied")
+
+    changes = plain(plain(root / "data", directory=True) / "changes", directory=True)
+    receipts_before = {entry.name for entry in changes.iterdir()}
+    masked_edit = await call(client, "propose_save", session, title=title, body=masked,
+                             expected_sha256=version, private_values=values)
+    alternate_edit = await cli(workspace, "propose_save", expect_ok=False, title=title,
+                               body="虚构的替代正文。\n", expected_sha256=version, private_values=values)
+    check(masked_edit.get("ok") is False and masked_edit.get("error") == "redacted_source"
+          and alternate_edit.get("error") == "redacted_source", "redacted_source_save_denied")
+    sensitive_edit = await cli(workspace, "propose_save", expect_ok=False, title=title, body=body,
+                               expected_sha256=version, private_values=values)
+    check(sensitive_edit.get("error") == "private_input", "private_input_denied")
+    check({entry.name for entry in changes.iterdir()} == receipts_before, "no_rejected_write_receipts")
+    check_fixture(notes, expected_notes)
+    print("PRIVACY_SMOKE private_titles=1 redacted_notes=1 sensitive_lines=10", flush=True)
+
+
+async def verify(root, notes, originals, workspace, entry):
     lite, shared = installed_modules(root)
-    async with connect(entries[0]) as client:
+    async with connect(entry, workspace) as client:
         first_session = await search_episode(client, originals)
+        await verify_cli_seed(workspace, client, first_session)
         expected_notes = populate_search_fixture(notes)
         body = long_body()
         old_version, old_receipt = await propose_and_confirm(
@@ -408,7 +578,7 @@ async def verify(root, notes, originals, entries):
         wrong = await call(client, "read_note", first_session, title=SYNTHETIC_TITLE, expected_sha256="0" * 64)
         check(wrong.get("ok") is False and wrong.get("error") == "version_conflict", "wrong_version_rejected")
 
-    async with connect(entries[1]) as client:
+    async with connect(entry, workspace) as client:
         reopened, writes = await search(client, TAIL_QUERY, "reopen_search")
         session = reopened["session"]
         check(session != first_session and writes == 0, "reopen_zero_writes")
@@ -426,7 +596,7 @@ async def verify(root, notes, originals, entries):
             fresh, ignored = lite.read_notes(notes)
             check(len(ignored) == 2 and lite.mark_changes(ledger, known, fresh), "interrupted_batch")
         new_version, new_receipt = await propose_and_confirm(
-            client, session, shared, notes, expected_notes, old_version, SHORT_BODY)
+            client, session, shared, notes, expected_notes, old_version, SHORT_BODY, workspace=workspace)
         after_edit, _ = await search(client, TAIL_QUERY, "shortened_search", session)
         check(after_edit["skipped_count"] >= 2
               and all(hit.get("sha256") != old_version for hit in after_edit["matches"]),
@@ -438,13 +608,18 @@ async def verify(root, notes, originals, entries):
         await read_short(client, session, SYNTHETIC_TITLE, new_version, SHORT_BODY.encode("utf-8"))
         await require_receipt(client, session, old_receipt, current_matches=False)
         await require_receipt(client, session, new_receipt, current_matches=True)
+        cli_receipt = await cli(workspace, "save_status", request_id=new_receipt["request_id"])
+        check(without_session(cli_receipt) == {"ok": True, **new_receipt, "current_matches": True},
+              "cli_same_save_receipt")
         await search_episode(client, originals, session=session, skipped=2)
+        await verify_privacy(workspace, client, session, root, notes, expected_notes)
 
 
 async def main():
-    root, notes, originals, entries = preflight()
+    root, notes, originals, workspace, entry = preflight()
     async with asyncio.timeout(900):
-        await verify(root, notes, originals, entries)
+        await verify(root, notes, originals, workspace, entry)
+    print("YILITE_GENERIC_PRIVACY=passed")
     print("YILITE_LONG_SMOKE=passed")
     if sys.platform == "win32":
         print("WINDOWS_SMOKE=passed")

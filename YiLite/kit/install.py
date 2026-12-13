@@ -11,7 +11,7 @@ import tempfile
 
 KIT = Path(__file__).resolve().parent
 MAC = sys.platform == "darwin"
-ROOT = (Path.home() if MAC else Path(os.environ["LOCALAPPDATA"])) / "YiLite12"
+ROOT = (Path.home() if MAC else Path(os.environ["LOCALAPPDATA"])) / "YiLite13"
 MODEL = ("bge-small-zh-v1.5-f16.gguf",
          "https://huggingface.co/CompendiumLabs/bge-small-zh-v1.5-gguf/resolve/"
          "5bf683e6a1bd454bbb60ba051088c50731d63fcb/bge-small-zh-v1.5-f16.gguf",
@@ -22,7 +22,7 @@ OBS_MAC = ("Obsidian-1.15.1.dmg", OBS_URL + "Obsidian-1.15.1.dmg",
            "e05c7e3e2262b14c965bb246dcb74a30fc9098bd669e42957c4d9f788d04fdf4")
 OBS_WIN = ("Obsidian-1.15.1.exe", OBS_URL + "Obsidian-1.15.1.exe",
            "218c7d30acc065355ce94719dd996d5e2a2347cde3811ea5dc29380583f02b58")
-OWNER = "yi-lite-free-1.2"
+OWNER = "yi-lite-free-1.3"
 HOME_NAME = "00-从这里开始.md"
 PERSONAL = "我的笔记"
 SEED_NOTES = (Path(HOME_NAME), Path("项目交接卡.md"),
@@ -110,7 +110,8 @@ def mac_app():
         mount.mkdir()
         tool = "/usr/bin/hdiutil"
         subprocess.run([tool, "attach", "-readonly", "-nobrowse", "-noautoopen",
-                        "-mountpoint", str(mount), str(dmg)], check=True)
+                        "-mountpoint", str(mount), str(dmg)], check=True,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         try:
             src = verify_mac(mount / "Obsidian.app")
             stage = Path(tmp) / "Obsidian.app"
@@ -120,7 +121,8 @@ def mac_app():
                 raise RuntimeError("发现已存在的 Obsidian 应用，停止复制。")
             subprocess.run(["/bin/mv", "-n", str(stage), str(dest)], check=True)
         finally:
-            subprocess.run([tool, "detach", str(mount)], check=True)
+            subprocess.run([tool, "detach", str(mount)], check=True,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     return verify_mac(dest)
 
 
@@ -173,7 +175,7 @@ def win_app(selected=None):
                         continue
     installer = verify_win(download(OBS_WIN))
     print("请在官方安装窗口选择“仅为我安装”，保留默认位置，完成后关闭安装向导。", flush=True)
-    subprocess.run([str(installer)], check=True)
+    subprocess.run([str(installer)], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     for path in candidates:
         if path.is_file():
             return verify_win(path)
@@ -215,12 +217,7 @@ def verify_case():
     for action in ("demo", "verify"):
         result = subprocess.run([*tool, action], capture_output=True)
         if result.returncode != 0:
-            category = "未能初始化本地模型" if b"EmbeddingConfigurationError" in result.stderr else "请核对运行环境及示例"
-            detail = result.stderr.decode("utf-8", errors="replace").split("检索未通过。")[-1].strip()
-            if len(detail) > 0 and "检索未通过。".encode() in result.stderr:
-                detail = detail.replace(str(ROOT), "<YiLite12>").replace(str(Path.home()), "<home>")
-                category += " · " + detail.splitlines()[0][:240]
-            raise RuntimeError(f"初始案例检索校验失败（{action}，退出码 {result.returncode}）。{category}。")
+            raise RuntimeError("初始案例检索失败。")
     prefix = b"YILITE_JSON="
     records = [line.removeprefix(prefix) for line in result.stdout.splitlines() if line.startswith(prefix)]
     if len(records) != 1:
@@ -231,7 +228,7 @@ def verify_case():
     first = report["ranked"][0]
     if report["result"] != "REOPEN_PASS" or first["source"] != note.name or first["sha256"] != expected:
         raise RuntimeError("重开校验的首条结果与初始案例不一致。")
-    print(f"CASE_REOPEN=passed\nCASE_NOTE={note.name}\nCASE_SHA256={expected}", flush=True)
+    print("CASE_REOPEN=passed", flush=True)
 
 
 def install():
@@ -249,7 +246,7 @@ def install():
            "sha256": MODEL[2]}, "storage": {"backend": "local", "root": "data"},
            "vault": "Vault"}
     write_once(ROOT / "config.json", (json.dumps(cfg, ensure_ascii=False, indent=2) + "\n").encode(), protect=True)
-    for name in ("lite.py", "server.py", "shared.py", "approve.py"):
+    for name in ("lite.py", "server.py", "shared.py", "approve.py", "privacy.py"):
         write_once(ROOT / name, plain(KIT / name).read_bytes(), protect=True)
     workspace = prepare_workspace()
     vault, seeded = initialize_vault()
@@ -280,11 +277,8 @@ def install():
             raise RuntimeError("自定义路径未指向 Obsidian.exe。")
     else:
         app = mac_app() if MAC else win_app()
-    print(f"APP_VERIFIED={app}\nVAULT={vault}\nWORKSPACE={workspace}", flush=True)
-    if (vault / HOME_NAME).is_file() and not (vault / HOME_NAME).is_symlink():
-        print(f"OPEN_NOTE={HOME_NAME}", flush=True)
-    print("请在 Obsidian 里选择“打开文件夹为仓库”，选中上面的 Vault。")
-    print("AI 工作区配置已生成。请在 Codex 或 Antigravity 打开上面的 WORKSPACE，按提示信任后新建会话，检查 yilite 是否可用。")
+    print("APP_VERIFIED=passed\nVAULT=Vault\nWORKSPACE=Workspace", flush=True)
+    print("请用 Obsidian 打开新 Vault。用本机 Agent 打开 Workspace，按需核对本地接入。")
 
 
 if __name__ == "__main__":
@@ -292,5 +286,6 @@ if __name__ == "__main__":
     os.umask(0o077)
     try:
         install()
-    except Exception as exc:
-        sys.exit(f"安装未完成。{type(exc).__name__}：{exc}")
+    except Exception:
+        print("SETUP=failed. Check the last stage locally. No private diagnostics are printed.", flush=True)
+        sys.exit(1)

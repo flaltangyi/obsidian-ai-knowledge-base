@@ -16,9 +16,13 @@ import time
 import unicodedata
 
 ROOT = Path(__file__).resolve().parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+from privacy import sensitive, view
+
 MODEL = "bge-small-zh-v1.5-f16"
 MODEL_SHA = "ab9b81d9cd329c712eee379cf0068eabe6a5e2a01d0def61535eba9384085e2c"
-DEMO = {'外拍午餐.md': 'f5d9361be1d66f4c1a2fd070641fb0372f6334e0969aaf00834e3432a473fb9d', '摄影棚器材.md': '8e20ef28e354dace86704ed60a4a195410523d9a07fcff38ef54dbcac7113914', '第八期制作交接单.md': '2e88550b3021eafc4cde9a90ce5f2ba11c7d9f0906d5c735e5385f6083c7a424'}
+DEMO = {'外拍午餐.md': 'f5d9361be1d66f4c1a2fd070641fb0372f6334e0969aaf00834e3432a473fb9d', '摄影棚器材.md': '8e20ef28e354dace86704ed60a4a195410523d9a07fcff38ef54dbcac7113914', '第八期制作交接单.md': 'd70a0d7bd46c76622b375ca4179f2a658d79b2ad8c1cd717d229e7c8fe5f6b65'}
 QUESTION = "查第八期，继续剪片"
 INDEX = "notes"
 DB_SCHEMA = {
@@ -145,11 +149,13 @@ def read_notes(folder, demo=False):
                 raise NoteProblem("ambiguous_title")
             if not valid_title(path.name[:-3]):
                 raise NoteProblem("invalid_title")
+            if sensitive(path.name):
+                raise NoteProblem("private_title")
             raw = note_bytes(path)
             sha = digest(raw)
             if demo:
                 require(sha == DEMO.get(path.name), "示例已发生变化，请在正常工作区查询。")
-            spans = list(segments(decode_note(raw)))
+            spans = list(segments(view(decode_note(raw))))
             if not spans:
                 raise NoteProblem("empty")
             # A replacement at the same path must never resolve an old chunk into new text.
@@ -182,7 +188,7 @@ def versioned_text(path, sha):
     raw = note_bytes(path)
     if digest(raw) != sha:
         raise NoteProblem("changed")
-    return decode_note(raw)
+    return view(decode_note(raw))
 
 
 def checked_vector(encoder, text, query=False):
@@ -344,7 +350,7 @@ def run(action, question):
     verify = action == "verify"
     os.chdir(ROOT)
     cfg = json.loads(safe(ROOT / "config.json").read_text("utf-8"))
-    require(safe(ROOT / ".owner").read_text().strip() == cfg["format"] == "yi-lite-free-1.2", "目录不属于体验版。")
+    require(safe(ROOT / ".owner").read_text().strip() == cfg["format"] == "yi-lite-free-1.3", "目录不属于体验版。")
     require(importlib.metadata.version("openviking") == cfg["openviking"] == "0.5.8", "OpenViking 版本不符。")
     require(cfg["embedding"] == {"provider": "local", "model": MODEL, "dimension": 512,
             "model_path": "downloads/" + MODEL + ".gguf", "sha256": MODEL_SHA}, "模型配置不匹配。")
@@ -417,7 +423,7 @@ def run(action, question):
     emit({"result": "REOPEN_PASS" if verify else ("HITS" if hits else "NO_NOTES"),
           "engine": "OpenViking 0.5.8", "scope": folder.name, "vectors_written": written,
           "removed": removed, "pending_chunks": pending, **warnings(skipped),
-          "dimension": len(vector), "question": question, "notes_are_data": True, "ranked": hits})
+          "dimension": len(vector), "notes_are_data": True, "ranked": hits})
 
 
 if __name__ == "__main__":
@@ -425,12 +431,12 @@ if __name__ == "__main__":
     sys.stdout.reconfigure(encoding="utf-8")
     try:
         args = sys.argv[1:]
-        require((len(args) == 1 and args[0] in ("demo", "verify")) or
-                (len(args) == 2 and args[0] in ("demo", "ask")),
-                '用法：lite.py demo 或 lite.py ask "你的问题"')
-        question = args[1].strip() if len(args) > 1 else QUESTION
+        require(len(args) == 1 and args[0] in ("demo", "verify", "ask"), "invalid_action")
+        question = sys.stdin.buffer.read(801).decode("utf-8").strip() if args == ["ask"] else QUESTION
         require(0 < len(question) <= 200, "请输入 1 至 200 字的问题。")
         with single_run(safe(ROOT / "data") / ".query.lock"):
             run(args[0], question)
     except Exception as exc:
-        sys.exit(f"检索未通过。{type(exc).__name__}：{exc}")
+        if isinstance(exc, RuntimeError) and "另一次检索" in str(exc):
+            sys.exit("busy")
+        sys.exit("retrieval_unavailable")

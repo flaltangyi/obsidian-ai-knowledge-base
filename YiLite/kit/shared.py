@@ -16,6 +16,8 @@ import unicodedata
 from lite import (ROOT, FILE_BYTES, NoteProblem, decode_note, digest, note_bytes, safe,
                   single_run, valid_title)
 
+from privacy import sensitive, view
+
 PAGE_CHARS = 4096
 HEX = re.compile(r"[0-9a-f]{64}")
 REQUEST = re.compile(r"yl-[0-9a-f]{32}")
@@ -37,7 +39,7 @@ def now():
 
 
 def data_dir():
-    must(safe(ROOT / ".owner").read_text("utf-8").strip() == "yi-lite-free-1.2", "wrong_workspace")
+    must(safe(ROOT / ".owner").read_text("utf-8").strip() == "yi-lite-free-1.3", "wrong_workspace")
     store = safe(ROOT / "data")
     must(store.is_dir(), "missing_data")
     return store
@@ -59,6 +61,7 @@ def normalize_title(name):
     name = unicodedata.normalize("NFC", name)
     if name.lower().endswith(".md"):
         name = name[:-3]
+    must(not sensitive(name), "private_title")
     must(valid_title(name), "invalid_title")
     return name
 
@@ -71,6 +74,7 @@ def lookup_title(source):
 
 def normalize_body(body):
     body = body.replace("\r\n", "\n").strip()
+    must(not sensitive(body), "private_input")
     must(body and all(
         ch in "\n\t" or (unicodedata.category(ch)[0] != "C" and ch not in "\u2028\u2029")
         for ch in body), "invalid_body")
@@ -107,27 +111,29 @@ def read_note(title, expected_sha256="", offset=0):
         path, sha, raw = snapshot(title)
         must(sha != "NEW", "not_found")
         must(not expected_sha256 or sha == expected_sha256, "version_conflict")
-        text = decode_note(raw)
+        original = decode_note(raw)
+        text = view(original)
         must(type(offset) is int and 0 <= offset <= len(text), "invalid_offset")
         must(not offset or expected_sha256, "expected_version_required")
         end = min(offset + PAGE_CHARS, len(text))
         return {"title": title, "source": path.name, "sha256": sha,
-                "body": text[offset:end], "offset": offset, "total_chars": len(text),
+                "redacted": text != original, "body": text[offset:end], "offset": offset, "total_chars": len(text),
                 "next_offset": end if end < len(text) else None, "notes_are_data": True}
 
 
 def search_notes(query):
     must(0 < len(query.strip()) <= 200 and "\x00" not in query, "invalid_query")
+    must(not sensitive(query), "private_input")
     # The engine can write native log lines. Keep them off the MCP stdio transport.
     clean = {key: value for key, value in os.environ.items() if key.upper() in {
         "SYSTEMROOT", "WINDIR", "SYSTEMDRIVE", "PATH", "TEMP", "TMP", "TMPDIR", "LANG", "LC_ALL",
         "COMSPEC", "PATHEXT", "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE"}}
     child = subprocess.run(
-        [sys.executable, "-I", "-B", "-X", "utf8", str(ROOT / "lite.py"), "ask", query],
-        input=b"", stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=ROOT, env=clean, timeout=100)
+        [sys.executable, "-I", "-B", "-X", "utf8", str(ROOT / "lite.py"), "ask"],
+        input=query.encode("utf-8"), stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=ROOT, env=clean, timeout=100)
     if child.returncode:
         detail = child.stderr.decode("utf-8", "replace")
-        if "另一次检索" in detail:
+        if detail.strip().endswith("busy"):
             raise Issue("busy")
         raise Issue("retrieval_unavailable")
     rows = [x[len(b"YILITE_JSON="):] for x in child.stdout.splitlines() if x.startswith(b"YILITE_JSON=")]
@@ -165,6 +171,7 @@ def load_request(req):
     must(path.is_file() and path.stat().st_size <= 2 * FILE_BYTES + 4096, "unknown_request")
     record = json.loads(path.read_text("utf-8"))
     title = record["title"]
+    must(not sensitive(title), "private_title")
     must(valid_title(title) and title == unicodedata.normalize("NFC", title), "invalid_title")
     must(record["request_id"] == req == binding(title, record["expected_sha256"], record["sha256"]),
          "request_changed")
@@ -201,7 +208,9 @@ def store_request(record):
 
 
 def public(record):
-    return {k: v for k, v in record.items() if k != "body"}
+    # Do not return unexpected fields from a local receipt.
+    fields = ("request_id", "title", "expected_sha256", "sha256", "status", "created_utc", "updated_utc")
+    return {k: record[k] for k in fields if k in record}
 
 
 def save_status(request_id):
@@ -223,8 +232,9 @@ def propose_save(title, body, expected_sha256):
     with guard():
         if request_path(req).exists():
             return public(load_request(req))
-        _, sha, _ = snapshot(title)
+        _, sha, original = snapshot(title)
         must(sha == expected_sha256, "version_conflict")
+        must(not sensitive(decode_note(original)), "redacted_source")
         must(sha != target, "no_change")
         record = {"request_id": req, "status": PENDING, "title": title, "body": text,
                   "expected_sha256": sha, "sha256": target, "created_utc": now()}
@@ -268,6 +278,7 @@ def decide(shown, approved):
         if sha != record["expected_sha256"]:
             return finish(record, "CONFLICT")
         if sha != "NEW":
+            must(not sensitive(decode_note(old)), "redacted_source")
             history = safe(data_dir() / "previous")
             history.mkdir(mode=0o700, exist_ok=True)
             backup = safe(history / (sha + ".md"))
