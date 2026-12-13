@@ -2,12 +2,14 @@
 
 昨天让一个 AI 剪片，今天换另一个 AI，能接着做吗？这个免费的单机体验版用第八期视频的制作交接单，带你试一次。
 
-**Windows 用户请从 [Releases](https://github.com/flaltangyi/yilite/releases) 下载文件名以 YiLite 开头的体验包**。发行包和源码包分开提供。电脑需要 Windows 10（2004 或更新）或 Windows 11 x64。另提供 Apple 芯片 Mac 入口。首次安装需联网，建议预留 5 GB。
+**[Windows 体验包 · 直接下载](https://github.com/flaltangyi/yilite/releases/download/v1.1.1/YiLite-1.1.1-Windows-x64-Mac-arm64.zip)　|　[复制一段提示词，让电脑 AI 安装](Windows.md)**
 
-## 三步开始
+面向 Windows 10（2004 或更新）和 Windows 11 x64，也保留 Apple 芯片 Mac 入口。首次安装需联网，建议预留 5 GB。选择上面两种方式中的一种即可。
 
-1. 右键 ZIP 选择「全部解压」。在能操作本机文件和终端的 AI 助手里打开整个 **YiLite** 文件夹。
-2. 双击 **从这里开始.html**，复制安装提示词发给 AI。也可以复制 [安装提示词](YiLite/复制给AI.txt)。如果助手没有安装权限，在核对后双击 **Windows安装.cmd**，使用普通账户。两种入口选一个即可。
+## 手动下载后的三步
+
+1. 右键 ZIP 选择「全部解压」，打开解压后的 **YiLite** 文件夹。
+2. 双击 **从这里开始.html**。可以让电脑 AI 打开整个 YiLite 文件夹，按页面里的提示词安装。也可以用普通账户双击 **Windows安装.cmd**。两个入口选一个即可。
 3. 按安装结果，让 Codex 和支持本地工作区配置的 Antigravity 打开同一个 **Workspace**，让 Obsidian 打开 **Vault**。首次信任目录、登录和系统确认请本人操作。
 
 先问「查第八期，继续剪片」。再让第一个 AI 提议保存一条虚构的周末计划，自己确认后，换另一个 AI 的新对话问「我的周末计划是什么」。别把答案贴过去。
@@ -27,3 +29,9 @@
 - 自备电脑 AI 助手及账号。本项目不收费，所用 AI 客户端及服务按各自方案计算。首次安装会下载固定版本的 Python、依赖、中文模型及缺失的 Obsidian。请勿把凭据、笔记或原始日志发到公开问题区。
 
 [完整使用说明](YiLite/使用说明.md) · [Windows 自动检查](https://github.com/flaltangyi/yilite/actions/workflows/windows.yml) · [校验清单](YiLite/SHA256SUMS.txt)
+
+## 实测范围
+
+[Windows x64 自动验收](https://github.com/flaltangyi/yilite/actions/runs/49100474828) 在 GitHub 托管的 Windows Server 2025 普通账户环境完成，使用带中文和空格的路径，核对官方 Obsidian 安装包与已签名程序，运行本地模型检索、重开索引，并用两个独立 MCP 会话检查了第八期原文、暂存、模拟确认和当前版本回读。
+
+Windows 10/11 的安装向导、桌面客户端首次授权和实际 AI 对话还需要体验者验证。Mac 端此前已用 Codex CLI 与 Antigravity CLI 在同一台电脑完成第八期跨 AI 接续。
