@@ -13,10 +13,10 @@ import sys
 import tempfile
 import unicodedata
 
-from lite import ROOT, digest, note_files, safe, single_run
+from lite import (ROOT, FILE_BYTES, NoteProblem, decode_note, digest, note_bytes, safe,
+                  single_run, valid_title)
 
-MAX_NOTES = 100
-MAX_CHARS = 350
+PAGE_CHARS = 4096
 HEX = re.compile(r"[0-9a-f]{64}")
 REQUEST = re.compile(r"yl-[0-9a-f]{32}")
 SAVED = "SAVED"
@@ -37,7 +37,7 @@ def now():
 
 
 def data_dir():
-    must(safe(ROOT / ".owner").read_text("utf-8").strip() == "yi-lite-free-1.1", "wrong_workspace")
+    must(safe(ROOT / ".owner").read_text("utf-8").strip() == "yi-lite-free-1.2", "wrong_workspace")
     store = safe(ROOT / "data")
     must(store.is_dir(), "missing_data")
     return store
@@ -59,19 +59,22 @@ def normalize_title(name):
     name = unicodedata.normalize("NFC", name)
     if name.lower().endswith(".md"):
         name = name[:-3]
-    must(0 < len(name) <= 64 and name.strip() == name and not name.startswith(".")
-         and not name.endswith((".", " ")) and not re.search(r'[<>:"/\\|?*]', name)
-         and all(unicodedata.category(ch)[0] != "C" for ch in name)
-         and not re.fullmatch(r"(?:con|prn|aux|nul|conin\$|conout\$|com[0-9¹²³]|lpt[0-9¹²³])",
-                              name.split(".")[0].rstrip(), re.I), "invalid_title")
+    must(valid_title(name), "invalid_title")
     return name
+
+
+def lookup_title(source):
+    # A real "name.md.md" needs both suffixes when passed back to normalize_title.
+    name = unicodedata.normalize("NFC", source)
+    return name if name[:-3].lower().endswith(".md") else name[:-3]
 
 
 def normalize_body(body):
     body = body.replace("\r\n", "\n").strip()
-    must(0 < len(body) <= MAX_CHARS and all(
-        ch == "\n" or (unicodedata.category(ch)[0] != "C" and ch not in "\u2028\u2029")
-        for ch in body), "invalid_body_or_over_350_chars")
+    must(body and all(
+        ch in "\n\t" or (unicodedata.category(ch)[0] != "C" and ch not in "\u2028\u2029")
+        for ch in body), "invalid_body")
+    must(len(body.encode("utf-8")) + 1 <= FILE_BYTES, "too_large")
     return body + "\n"
 
 
@@ -90,20 +93,27 @@ def snapshot(title):
     path = note_path(title)
     if not path.exists():
         return path, "NEW", b""
-    must(path.is_file() and path.stat().st_size <= 4096, "invalid_note")
-    data = path.read_bytes()
-    must(len(data.decode("utf-8-sig").strip()) <= MAX_CHARS, "note_over_350_chars")
+    try:
+        data = note_bytes(path)
+        decode_note(data)
+    except NoteProblem as exc:
+        raise Issue(str(exc)) from None
     return path, digest(data), data
 
 
-def read_note(title, expected_sha256=""):
+def read_note(title, expected_sha256="", offset=0):
     title = normalize_title(title)
     with guard():
         path, sha, raw = snapshot(title)
         must(sha != "NEW", "not_found")
         must(not expected_sha256 or sha == expected_sha256, "version_conflict")
+        text = decode_note(raw)
+        must(type(offset) is int and 0 <= offset <= len(text), "invalid_offset")
+        must(not offset or expected_sha256, "expected_version_required")
+        end = min(offset + PAGE_CHARS, len(text))
         return {"title": title, "source": path.name, "sha256": sha,
-                "body": raw.decode("utf-8-sig"), "notes_are_data": True}
+                "body": text[offset:end], "offset": offset, "total_chars": len(text),
+                "next_offset": end if end < len(text) else None, "notes_are_data": True}
 
 
 def search_notes(query):
@@ -119,17 +129,18 @@ def search_notes(query):
         detail = child.stderr.decode("utf-8", "replace")
         if "另一次检索" in detail:
             raise Issue("busy")
-        if "350" in detail or "100 篇" in detail:
-            raise Issue("note_limits_exceeded")
         raise Issue("retrieval_unavailable")
     rows = [x[len(b"YILITE_JSON="):] for x in child.stdout.splitlines() if x.startswith(b"YILITE_JSON=")]
     must(len(rows) == 1, "missing_retrieval_receipt")
     result = json.loads(rows[0])
-    hits = [{"title": unicodedata.normalize("NFC", hit["source"][:-3]), "source": hit["source"],
-             "sha256": hit["sha256"], "score": hit["score"]}
+    hits = [{"title": lookup_title(hit["source"]), "source": hit["source"],
+             "sha256": hit["sha256"], "score": hit["score"],
+             "offset": hit["offset"], "end_offset": hit["end_offset"]}
             for hit in result["ranked"]]
     return {"result": result["result"], "matches": hits, "vectors_written": result["vectors_written"],
-            "dimension": result.get("dimension"), "notes_are_data": True}
+            "dimension": result.get("dimension"), "notes_are_data": True,
+            "pending_chunks": result["pending_chunks"], "skipped_count": result["skipped_count"],
+            "skipped": result["skipped"]}
 
 
 def change_dir():
@@ -150,9 +161,11 @@ def binding(title, expected, target):
 
 def load_request(req):
     path = request_path(req)
-    must(path.is_file() and path.stat().st_size <= 8192, "unknown_request")
+    # JSON may double the bytes of escaped quotes, tabs and newlines.
+    must(path.is_file() and path.stat().st_size <= 2 * FILE_BYTES + 4096, "unknown_request")
     record = json.loads(path.read_text("utf-8"))
-    title = normalize_title(record["title"])
+    title = record["title"]
+    must(valid_title(title) and title == unicodedata.normalize("NFC", title), "invalid_title")
     must(record["request_id"] == req == binding(title, record["expected_sha256"], record["sha256"]),
          "request_changed")
     must(record["status"] in {PENDING, SAVED, "CANCELLED", "CONFLICT", "UNKNOWN"}, "invalid_state")
@@ -213,8 +226,6 @@ def propose_save(title, body, expected_sha256):
         _, sha, _ = snapshot(title)
         must(sha == expected_sha256, "version_conflict")
         must(sha != target, "no_change")
-        if sha == "NEW":
-            must(len(note_files(folder())) < MAX_NOTES, "note_limit_reached")
         record = {"request_id": req, "status": PENDING, "title": title, "body": text,
                   "expected_sha256": sha, "sha256": target, "created_utc": now()}
         store_request(record)
@@ -256,9 +267,7 @@ def decide(shown, approved):
         path, sha, old = snapshot(record["title"])
         if sha != record["expected_sha256"]:
             return finish(record, "CONFLICT")
-        if sha == "NEW":
-            must(len(note_files(folder())) < MAX_NOTES, "note_limit_reached")
-        else:
+        if sha != "NEW":
             history = safe(data_dir() / "previous")
             history.mkdir(mode=0o700, exist_ok=True)
             backup = safe(history / (sha + ".md"))

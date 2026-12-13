@@ -34,19 +34,19 @@ async def respond(fn, *args):
 
 @service.tool(annotations=READ)
 async def search_notes(query: str) -> dict:
-    """搜索这台电脑的 Lite 短笔记，最多三条。用首选标题和版本继续核对原文。"""
+    """分段搜索本机笔记，最多三篇。用标题、sha256 和 offset 核对命中原文。报告跳过文件及待处理段数。"""
     return await respond(shared.search_notes, query)
 
 
 @service.tool(annotations=READ)
-async def read_note(title: str, expected_sha256: str = "") -> dict:
-    """读取标题对应的完整笔记。可指定搜索所得的 SHA-256，版本变化时拒绝返回。"""
-    return await respond(shared.read_note, title, expected_sha256)
+async def read_note(title: str, expected_sha256: str = "", offset: int = 0) -> dict:
+    """按原文字符位置读取一页。非零 offset 须传 expected_sha256，版本变化时停止。next_offset 为空表示已到末尾。"""
+    return await respond(shared.read_note, title, expected_sha256, offset)
 
 
 @service.tool(annotations=PROPOSE)
 async def propose_save(title: str, body: str, expected_sha256: str) -> dict:
-    """仅提议保存一篇不超过 350 字的完整正文。新建传 NEW，更新传原文 SHA-256。PENDING 须由用户本人在安装目录双击确认保存，不能由 AI 批准。"""
+    """只提议保存完整正文，更新长文先逐页核全原文。新建传 NEW，更新传原文 SHA-256。PENDING 须由用户本人在安装目录双击确认保存，不能由 AI 批准。"""
     return await respond(shared.propose_save, title, body, expected_sha256)
 
 

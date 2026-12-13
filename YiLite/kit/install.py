@@ -11,7 +11,7 @@ import tempfile
 
 KIT = Path(__file__).resolve().parent
 MAC = sys.platform == "darwin"
-ROOT = (Path.home() if MAC else Path(os.environ["LOCALAPPDATA"])) / "YiLite11"
+ROOT = (Path.home() if MAC else Path(os.environ["LOCALAPPDATA"])) / "YiLite12"
 MODEL = ("bge-small-zh-v1.5-f16.gguf",
          "https://huggingface.co/CompendiumLabs/bge-small-zh-v1.5-gguf/resolve/"
          "5bf683e6a1bd454bbb60ba051088c50731d63fcb/bge-small-zh-v1.5-f16.gguf",
@@ -22,7 +22,7 @@ OBS_MAC = ("Obsidian-1.15.1.dmg", OBS_URL + "Obsidian-1.15.1.dmg",
            "e05c7e3e2262b14c965bb246dcb74a30fc9098bd669e42957c4d9f788d04fdf4")
 OBS_WIN = ("Obsidian-1.15.1.exe", OBS_URL + "Obsidian-1.15.1.exe",
            "218c7d30acc065355ce94719dd996d5e2a2347cde3811ea5dc29380583f02b58")
-OWNER = "yi-lite-free-1.1"
+OWNER = "yi-lite-free-1.2"
 HOME_NAME = "00-从这里开始.md"
 PERSONAL = "我的笔记"
 SEED_NOTES = (Path(HOME_NAME), Path("项目交接卡.md"),
@@ -218,7 +218,7 @@ def verify_case():
             category = "未能初始化本地模型" if b"EmbeddingConfigurationError" in result.stderr else "请核对运行环境及示例"
             detail = result.stderr.decode("utf-8", errors="replace").split("检索未通过。")[-1].strip()
             if len(detail) > 0 and "检索未通过。".encode() in result.stderr:
-                detail = detail.replace(str(ROOT), "<YiLite11>").replace(str(Path.home()), "<home>")
+                detail = detail.replace(str(ROOT), "<YiLite12>").replace(str(Path.home()), "<home>")
                 category += " · " + detail.splitlines()[0][:240]
             raise RuntimeError(f"初始案例检索校验失败（{action}，退出码 {result.returncode}）。{category}。")
     prefix = b"YILITE_JSON="

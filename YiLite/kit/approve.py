@@ -10,10 +10,29 @@ import shared
 
 def display(text):
     # Prefix every content line. Strip control sequences, bidi overrides and line separators.
-    for line in text.rstrip("\n").split("\n"):
-        clean = "".join(ch if unicodedata.category(ch)[0] != "C" and ch not in "\u2028\u2029" else "�"
-                        for ch in line)
-        print("  │ " + clean)
+    # Keep even a single very long paragraph reviewable in an ordinary terminal.
+    page, width = 0, 1600
+    count = max(1, (len(text) + width - 1) // width)
+    while True:
+        if count > 1:
+            print(f"第 {page + 1} / {count} 页")
+        part = text[page * width:(page + 1) * width]
+        for line in part.rstrip("\n").split("\n"):
+            clean = "".join(ch if unicodedata.category(ch)[0] != "C" and ch not in "\u2028\u2029"
+                            else "�" for ch in line)
+            print("  │ " + clean)
+        if count == 1:
+            return
+        action = "下一页" if page + 1 < count else "结束预览"
+        choice = input(f"回车{action}，输入页码跳转，Q 退出并保留申请  ").strip()
+        if choice.upper() == "Q":
+            sys.exit("已保留申请，未改笔记。")
+        if not choice:
+            page += 1
+            if page == count:
+                return
+        elif choice.isdecimal() and len(choice) <= 6 and 1 <= int(choice) <= count:
+            page = int(choice) - 1
 
 
 def review():

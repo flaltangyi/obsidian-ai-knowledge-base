@@ -1,7 +1,7 @@
 @echo off
 setlocal EnableExtensions DisableDelayedExpansion
 title YiLite - Windows x64
-echo YiLite 1.1.1 - Start with a standard Windows account.
+echo YiLite 1.2.0 - Start with a standard Windows account.
 echo Keep this window open until installation finishes.
 "%SystemRoot%\System32\cmd.exe" /d /s /c ""%~dp0install-windows.cmd""
 set "YILITE_RESULT=%ERRORLEVEL%"

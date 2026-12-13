@@ -6,10 +6,10 @@ cd "$(dirname "$0")"
 base="$PWD"
 [ "$(uname -s)" = Darwin ] && [ "$(uname -m)" = arm64 ] && [ "$(/usr/bin/sw_vers -productVersion | cut -d. -f1)" -ge 14 ] || { echo '需要 Apple 芯片的 macOS 14+ 原生终端，已停止。' >&2; exit 2; }
 [ "$(id -u)" != 0 ] || { echo '请用普通账户安装，无需 sudo。' >&2; exit 2; }
-root="$HOME/YiLite11"
-marker=yi-lite-free-1.1
+root="$HOME/YiLite12"
+marker=yi-lite-free-1.2
 if [ -L "$root" ] || [ -e "$root" ]; then
-  [ -d "$root" ] && [ ! -L "$root" ] && [ ! -L "$root/.owner" ] && [ -f "$root/.owner" ] && [ "$(cat "$root/.owner")" = "$marker" ] || { echo 'YiLite11 目录不属于本安装程序，已停止，未覆盖。' >&2; exit 2; }
+  [ -d "$root" ] && [ ! -L "$root" ] && [ ! -L "$root/.owner" ] && [ -f "$root/.owner" ] && [ "$(cat "$root/.owner")" = "$marker" ] || { echo 'YiLite12 目录不属于本安装程序，已停止，未覆盖。' >&2; exit 2; }
 else
   mkdir -m 700 "$root"
   printf '%s\n' "$marker" > "$root/.owner"

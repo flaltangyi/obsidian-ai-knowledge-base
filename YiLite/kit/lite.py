@@ -1,13 +1,19 @@
 """YiLite local retrieval. One local collection shared by the two workspace clients."""
+import collections
 import contextlib
+import functools
 import hashlib
 import importlib.metadata
+import itertools
 import json
 import math
 import os
 from pathlib import Path
+import re
 import sys
 import tempfile
+import time
+import unicodedata
 
 ROOT = Path(__file__).resolve().parent
 MODEL = "bge-small-zh-v1.5-f16"
@@ -61,32 +67,122 @@ def single_run(path):
         yield
 
 
+# This is a per-file memory guard, not a quota on vault size or character count.
+FILE_BYTES = 16 * 1024 * 1024
+CHUNK_CHARS = 320
+OVERLAP = 48
+BUILD_SECONDS = 20
+BATCH = 32
+
+
+class NoteProblem(ValueError):
+    """Only fixed, non-sensitive categories may be reported to the client."""
+
+
 def note_files(folder):
-    paths = sorted(
+    return sorted(
         p for p in folder.iterdir() if not p.name.startswith(".") and p.suffix.lower() == ".md"
     )
-    require(len(paths) <= 100, "体验版最多读 100 篇短笔记。请只放入需要查询的笔记。")
-    return paths
+
+
+def note_bytes(path):
+    """Bound the actual read as well as the stat; a file may grow during discovery."""
+    try:
+        safe(path)
+        if not path.is_file():
+            raise NoteProblem("not_regular")
+        if path.stat().st_size > FILE_BYTES:
+            raise NoteProblem("too_large")
+        with path.open("rb") as stream:
+            raw = stream.read(FILE_BYTES + 1)
+    except OSError:
+        raise NoteProblem("unreadable") from None
+    except NoteProblem:
+        raise
+    except ValueError:
+        raise NoteProblem("unsafe_path") from None
+    if len(raw) > FILE_BYTES:
+        raise NoteProblem("too_large")
+    if b"\0" in raw:
+        raise NoteProblem("binary")
+    return raw
+
+
+def decode_note(raw):
+    try:
+        return raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        raise NoteProblem("invalid_utf8") from None
+
+
+def segments(body):
+    """Yield overlapping character ranges into the exact decoded file, including CRLF."""
+    start = 0
+    while start < len(body):
+        end = min(start + CHUNK_CHARS, len(body))
+        if end < len(body):
+            lower = start + CHUNK_CHARS // 2
+            for breaks in (("\n\n", "\r\n\r\n", "\n#"), ("\n", "。", "？", "！", ". ", "! ", "? "), (" ",)):
+                at = max((body.rfind(sep, lower, end), sep) for sep in breaks)
+                if at[0] >= lower:
+                    end = at[0] + (1 if at[1] == "\n#" else len(at[1]))
+                    break
+        if body[start:end].strip():
+            yield start, end
+        if end == len(body):
+            return
+        start = end - OVERLAP
 
 
 def read_notes(folder, demo=False):
-    notes = {}
-    for path in note_files(folder):
-        require(safe(path).is_file(), "指定的笔记缺失或类型异常，请核对目录。")
-        require(path.stat().st_size <= 4096, "有笔记过长。请拆为每篇不超过 350 字的短笔记。")
-        raw = path.read_bytes()
-        sha = digest(raw)
-        if demo:
-            require(sha == DEMO.get(path.name), "示例已发生变化，请在正常工作区查询。")
-        body = raw.decode("utf-8-sig").strip()
-        if not body:
-            continue
-        require(len(body) <= 350, "一篇笔记超过 350 字，请先拆成较短的卡片。")
-        key = digest(path.name.encode("utf-8"))
-        notes[key] = (path, sha, body)
+    # Retain offsets and hashes, not a second complete copy of all note bodies.
+    notes, skipped = {}, {}
+    paths = note_files(folder)
+    names = collections.Counter(unicodedata.normalize("NFC", p.name).casefold() for p in paths)
+    for path in paths:
+        try:
+            if names[unicodedata.normalize("NFC", path.name).casefold()] > 1:
+                raise NoteProblem("ambiguous_title")
+            if not valid_title(path.name[:-3]):
+                raise NoteProblem("invalid_title")
+            raw = note_bytes(path)
+            sha = digest(raw)
+            if demo:
+                require(sha == DEMO.get(path.name), "示例已发生变化，请在正常工作区查询。")
+            spans = list(segments(decode_note(raw)))
+            if not spans:
+                raise NoteProblem("empty")
+            # A replacement at the same path must never resolve an old chunk into new text.
+            prefix = digest((path.name + "\0" + sha).encode())
+            notes[path] = (sha, [(digest(f"{prefix}:{i}".encode()), a, b)
+                                 for i, (a, b) in enumerate(spans)])
+        except NoteProblem as exc:
+            if demo:
+                raise
+            skipped[path] = str(exc)
     if demo:
         require(len(notes) == len(DEMO), "示例数量不符，不执行首装测试。")
-    return notes
+    return notes, skipped
+
+
+def valid_title(name):
+    return (bool(name) and name.strip() == name and not name.startswith(".")
+            and not name.endswith((".", " ")) and not re.search(r'[<>:"/\\|?*]', name)
+            and all(unicodedata.category(ch)[0] != "C" for ch in name)
+            and not re.fullmatch(r"(?:con|prn|aux|nul|conin\$|conout\$|com[0-9¹²³]|lpt[0-9¹²³])",
+                                 name.split(".")[0].rstrip(), re.I))
+
+
+def warnings(skipped):
+    # Unrelated filenames must not leak through a warning on an arbitrary query.
+    return {"skipped_count": len(skipped), "skipped": dict(collections.Counter(skipped.values()))}
+
+
+def versioned_text(path, sha):
+    raw = note_bytes(path)
+    if digest(raw) != sha:
+        raise NoteProblem("changed")
+    return decode_note(raw)
 
 
 def checked_vector(encoder, text, query=False):
@@ -136,12 +232,119 @@ def windows_store_paths(store):
     engine.IndexEngine = LocalIndex
 
 
+def write_state(path, state):
+    with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=path.parent, delete=False) as tmp:
+        json.dump(state, tmp, sort_keys=True)
+        tmp.flush()
+        os.fsync(tmp.fileno())
+    os.replace(tmp.name, path)
+
+
+def mark_changes(state, before, notes):
+    # Record IDs before native writes. An interrupted change has an empty digest:
+    # re-embed it if still needed, or delete its vector even if its note has vanished.
+    planned = {k: sha for sha, spans in notes.values() for k, _, _ in spans}
+    if before == planned:
+        return False
+    write_state(state, {k: before[k] if k in before and before[k] == planned.get(k) else ""
+                        for k in before.keys() | planned.keys()})
+    return True
+
+
+def update_index(collection, enc, notes, before, skipped):
+    """Synchronize only new segments. Bound a single tool call, resume on the next search."""
+    chunks = {key: (path, sha, a, b) for path, (sha, spans) in notes.items()
+              for key, a, b in spans}
+    current = {k: sha for k, sha in before.items() if k in chunks and sha == chunks[k][1]}
+    to_delete = set(before) - set(chunks)
+    written = 0
+    rows = []
+    deadline = time.monotonic() + BUILD_SECONDS
+
+    @functools.lru_cache(maxsize=128)
+    def vector(text):
+        return checked_vector(enc, text)
+
+    def flush():
+        nonlocal written
+        if not rows:
+            return
+        require(len(collection.upsert_data(rows).ids) == len(rows), "部分向量未写入，未通过。")
+        current.update((r["id"], r["body_sha"]) for r in rows)
+        written += len(rows)
+        rows.clear()
+
+    # Finish short documents first so one large import cannot monopolize the search.
+    for path, (sha, spans) in sorted(notes.items(), key=lambda item: len(item[1][1])):
+        if all(k in current for k, _, _ in spans):
+            continue
+        if (written or rows) and time.monotonic() >= deadline:
+            break
+        try:
+            body = versioned_text(path, sha)
+            for key, start, end in spans:
+                if key in current:
+                    continue
+                if (written or rows) and time.monotonic() >= deadline:
+                    break
+                try:
+                    values = vector(body[start:end])
+                except (ValueError, RuntimeError):
+                    raise NoteProblem("embedding_failed") from None
+                rows.append({"id": key, "body_sha": sha, "vector": values})
+                if len(rows) >= BATCH:
+                    flush()
+        except NoteProblem as exc:
+            skipped[path] = str(exc)
+            # Do not leave a partially failed file searchable as a complete one.
+            rejected = {k for k, _, _ in spans}
+            rows[:] = [r for r in rows if r["id"] not in rejected]
+            for key in rejected:
+                chunks.pop(key, None)
+                if current.pop(key, None) is not None:
+                    to_delete.add(key)
+    flush()
+    for group in itertools.batched(to_delete, 256):
+        collection.delete_data(list(group))
+    return chunks, current, written, len(to_delete)
+
+
+def ranked_notes(collection, vector, chunks, current, skipped):
+    # Expand the candidate set only when duplicate chunks would hide other notes.
+    target = min(3, len({chunks[k][0] for k in current}))
+    limit = min(len(current), 8)
+    seen, hits = set(), []
+    while limit:
+        result = collection.search_by_vector(INDEX, dense_vector=vector, limit=limit,
+                                             output_fields=["id", "body_sha"])
+        for row in result.data:
+            if row.id not in current:
+                continue
+            path, sha, start, end = chunks[row.id]
+            if path in seen or row.fields.get("body_sha") != sha:
+                continue
+            seen.add(path)
+            try:
+                versioned_text(path, sha)
+            except NoteProblem as exc:
+                skipped[path] = str(exc)
+                continue
+            hits.append({"source": path.name, "sha256": sha, "score": round(float(row.score), 6),
+                         "offset": start, "end_offset": end})
+            if len(hits) == target:
+                return hits
+        if limit >= len(current) or len(result.data) < limit:
+            break
+        limit = min(len(current), limit * 2)
+    return hits
+
+
 def run(action, question):
     demo = action != "ask"
     verify = action == "verify"
     os.chdir(ROOT)
     cfg = json.loads(safe(ROOT / "config.json").read_text("utf-8"))
-    require(safe(ROOT / ".owner").read_text().strip() == cfg["format"] == "yi-lite-free-1.1", "目录不属于体验版。")
+    require(safe(ROOT / ".owner").read_text().strip() == cfg["format"] == "yi-lite-free-1.2", "目录不属于体验版。")
     require(importlib.metadata.version("openviking") == cfg["openviking"] == "0.5.8", "OpenViking 版本不符。")
     require(cfg["embedding"] == {"provider": "local", "model": MODEL, "dimension": 512,
             "model_path": "downloads/" + MODEL + ".gguf", "sha256": MODEL_SHA}, "模型配置不匹配。")
@@ -161,18 +364,19 @@ def run(action, question):
     os.environ.update(LITELLM_LOCAL_MODEL_COST_MAP="True", HF_HUB_OFFLINE="1", HF_HUB_DISABLE_TELEMETRY="1",
                       OPENVIKING_CONFIG_FILE=str(private / "no-server-config.json"))
     folder = safe(safe(ROOT / cfg["vault"]) / "我的笔记")
-    notes = read_notes(folder, demo)
+    notes, skipped = read_notes(folder, demo)
     bucket = "personal"
     dbdir = safe(store / bucket)
     state = safe(store / (bucket + ".json"))
     before = json.loads(state.read_text("utf-8")) if state.exists() else {}
-    current = {key: item[1] for key, item in notes.items()}
     if verify:
+        current = {k: sha for sha, spans in notes.values() for k, _, _ in spans}
         require(dbdir.is_dir() and before == current, "尚未完成示例索引，不能验证。")
     if not dbdir.exists():
         before = {}
     if not notes and not before:
-        emit({"result":"NO_NOTES", "ranked":[], "vectors_written":0, "removed":0})
+        emit({"result":"NO_NOTES", "ranked":[], "vectors_written":0, "removed":0,
+              "pending_chunks": 0, **warnings(skipped)})
         return
     # Keep this command local even when libraries have optional web integrations.
     def local_only(event, args):
@@ -191,43 +395,29 @@ def run(action, question):
         cleanup.callback(enc.close)
         collection = get_or_create_local_collection(meta_data=DB_SCHEMA, path=str(dbdir))
         cleanup.callback(collection.close)
-        ids = sorted(set(before) - set(current))
-        if ids:
-            collection.delete_data(ids)
-        changed = [k for k, (_, sha, _) in notes.items() if before.get(k) != sha]
-        rows = [{"id": k, "body_sha": notes[k][1], "vector": checked_vector(enc, notes[k][2])} for k in changed]
-        if rows:
-            require(len(collection.upsert_data(rows).ids) == len(rows), "部分向量未写入，未通过。")
-        if INDEX not in collection.list_indexes():
+        vector = checked_vector(enc, question, query=True)
+        dirty = mark_changes(state, before, notes)
+        chunks, current, written, removed = update_index(collection, enc, notes, before, skipped)
+        if INDEX not in collection.list_indexes() and current:
             require(not verify, "重开后缺少原索引。")
             collection.create_index(INDEX, {"IndexName": INDEX, "VectorIndex": {"IndexType": "flat", "Distance": "l2"},
                                             "ScalarIndex": ["body_sha"]})
-        if before != current:
-            with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=store, delete=False) as tmp:
-                json.dump(current, tmp, sort_keys=True)
-            os.replace(tmp.name, state)
-        if not notes:
-            emit({"result":"NO_NOTES", "ranked":[], "vectors_written":0, "removed":len(ids)})
-            return
-        vector = checked_vector(enc, question, query=True)
-        result = collection.search_by_vector(INDEX, dense_vector=vector, limit=min(len(notes), 3),
-                                             output_fields=["id", "body_sha"])
-        hits = []
-        for row in result.data:
-            require(row.id in notes, "索引指向了已经移出的文件，未返回旧内容。")
-            p, h, text = notes[row.id]
-            require(row.fields.get("body_sha") == h == digest(safe(p).read_bytes()),
-                    "笔记版本发生变化，已停止返回旧内容。请重新查询。")
-            hits.append({"source": p.name, "sha256": h, "score": round(float(row.score), 6), "text": text})
-        require(hits, "未返回有效结果。")
+        pending = len(chunks) - len(current)
+        hits = ranked_notes(collection, vector, chunks, current, skipped)
         if demo:
-            require({hit["source"] for hit in hits} == set(DEMO), "示例未全部命中。")
+            require(not skipped and not pending and {hit["source"] for hit in hits} == set(DEMO),
+                    "示例未全部命中。")
         if verify:
             require(hits[0]["source"] == "第八期制作交接单.md", "首条结果没有命中第八期交接单。")
-        emit({"result": "REOPEN_PASS" if verify else "HITS", "engine": "OpenViking 0.5.8",
-                          "scope": folder.name, "vectors_written": len(rows), "removed": len(ids),
-                          "dimension": len(vector), "question": question, "notes_are_data": True,
-                          "ranked": hits})
+        if current and not hits and not skipped:
+            raise ValueError("索引未返回有效的当前版本。")
+    # Publish the progress marker only after the native collection has closed.
+    if dirty:
+        write_state(state, current)
+    emit({"result": "REOPEN_PASS" if verify else ("HITS" if hits else "NO_NOTES"),
+          "engine": "OpenViking 0.5.8", "scope": folder.name, "vectors_written": written,
+          "removed": removed, "pending_chunks": pending, **warnings(skipped),
+          "dimension": len(vector), "question": question, "notes_are_data": True, "ranked": hits})
 
 
 if __name__ == "__main__":

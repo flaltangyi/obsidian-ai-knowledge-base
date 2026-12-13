@@ -10,7 +10,7 @@ try {
     $env:YILITE_EXISTING_APP = Join-Path $PSScriptRoot 'app\Obsidian.exe'
     $env:TMP = $env:TEMP = Join-Path $PSScriptRoot 'temp'
     New-Item -ItemType Directory -Path $env:LOCALAPPDATA,$env:TEMP | Out-Null
-    $root = Join-Path $env:LOCALAPPDATA 'YiLite11'
+    $root = Join-Path $env:LOCALAPPDATA 'YiLite12'
     $pkg = Join-Path $PSScriptRoot '解压 体验包'
     Rename-Item -LiteralPath "$PSScriptRoot\YiLite" -NewName '解压 体验包'
     [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
