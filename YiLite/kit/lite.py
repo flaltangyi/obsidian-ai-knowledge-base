@@ -103,6 +103,39 @@ def emit(data):
     print("YILITE_JSON=" + json.dumps(data, ensure_ascii=True, allow_nan=False), flush=True)
 
 
+def windows_store_paths(store):
+    """Keep full Unicode paths in Python, and use short relative names at the two native file APIs."""
+    if os.name != "nt" or str(store).isascii():
+        return
+    from openviking.storage.vectordb import engine
+
+    base = store.resolve(strict=True)
+
+    def local(path):
+        # This worker already runs inside data. Never authorize a path outside that directory.
+        require(Path.cwd() == base, "本地检索工作目录已变化。")
+        child = Path(path).resolve().relative_to(base)
+        require(child.parts and child.parts[0] == "personal" and str(child).isascii(),
+                "本地索引路径超出当前库。")
+        return child.as_posix()
+
+    class LocalStore(engine.PersistStore):
+        def __init__(self, path):
+            super().__init__(local(path))
+
+    class LocalIndex(engine.IndexEngine):
+        def __init__(self, path_or_json, normalize_vector=False):
+            value = path_or_json if path_or_json.lstrip().startswith(("{", "[")) else local(path_or_json)
+            super().__init__(value, normalize_vector)
+
+        def dump(self, path):
+            return super().dump(local(path))
+
+    # Only this one-shot retrieval process uses these adapters. Leave installed dependencies intact.
+    engine.PersistStore = LocalStore
+    engine.IndexEngine = LocalIndex
+
+
 def run(action, question):
     demo = action != "ask"
     verify = action == "verify"
@@ -152,6 +185,7 @@ def run(action, question):
         os.environ["GGML_METAL_DEVICES"] = "0"
     from openviking.models.embedder.local_embedders import LocalDenseEmbedder
     from openviking.storage.vectordb.collection.local_collection import get_or_create_local_collection
+    windows_store_paths(store)
     with contextlib.ExitStack() as cleanup:
         enc = LocalDenseEmbedder(model_name=cfg["embedding"]["model"], model_path=str(model), dimension=512)
         cleanup.callback(enc.close)
