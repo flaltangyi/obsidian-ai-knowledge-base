@@ -1,23 +1,35 @@
-# 让 AI 在 Windows 或 Mac 上安装
+# 复制一段话，让电脑上的 Agent 安装 YiLite
 
-在电脑上打开一个能联网、能操作本机文件和终端的 AI 助手。点下方代码框右上角的复制按钮，把整段发给它。
-
-只有网页聊天或手机时，请在电脑上[下载 ZIP](https://github.com/flaltangyi/yilite/releases/download/v1.2.0/YiLite-1.2.0-Windows-x64-Mac-arm64.zip) 并完整解压。打开 YiLite 文件夹里的「从这里开始.html」，按页面提示双击本机系统的安装入口。两种安装方式选一种即可。
+适用于 Windows 和 Apple 芯片 Mac。使用能联网、能操作本机文件和终端的助手，复制下面整段给它。
 
 ```text
-请在这台电脑上安装「毅直有办法 · 知识库 Lite 1.2.0」。先核对系统和可用空间，支持 Windows 10（2004 或更新）或 11 的 Intel / AMD 64 位电脑，以及 macOS 14 或更新版本的 Apple 芯片 Mac。建议预留 5 GB。用普通账户操作。
+请帮我安装免费的 YiLite 1.3.0。先在本机判断是否支持。Windows 10（2004 或更新）和 Windows 11 需要 Intel 或 AMD 的 x64 系统，Mac 需要 Apple 芯片和 macOS 14 或更新版本。请用普通账户，预留约 5 GB 空间。
 
-请从作者的公开仓库下载完整包到新的临时文件夹。
-https://github.com/flaltangyi/yilite/releases/download/v1.2.0/YiLite-1.2.0-Windows-x64-Mac-arm64.zip
-ZIP 的 SHA-256 应为 3494db30c2720f0443e2ce2acfea42b6b8e327fc9b93754d8f7c2eefdf03fb61
+请把官方体验包下载到新建的临时目录。
+https://github.com/flaltangyi/yilite/releases/download/v1.3.0/YiLite-1.3.0-Windows-x64-Mac-arm64.zip
+压缩包 SHA-256 应为 9f5a0e2b6062895843c5874b0559d159e0f48e0f34a4521cd50960fd68d20b46
 
-校验后安全解压，按 UTF-8 读取 YiLite 里的 SHA256SUMS.txt，核对每个文件，再检查使用说明和本平台脚本。允许按脚本的固定来源下载 Python、依赖、中文模型和缺失的官方 Obsidian。Windows 用普通 64 位 PowerShell 在 YiLite 里运行 .\install-windows.cmd。Mac 在该文件夹运行 /bin/bash ./install-mac.sh。只运行匹配本机的一个入口。全程保留签名检查和系统保护。遇到校验、权限、目录冲突或下载错误就停下说明。若你没有本机操作权限，给我下载链接，指导我完整解压后双击相应系统的安装入口。
+先核验哈希，再安全解压，按 UTF-8 核对 YiLite 里的 SHA256SUMS.txt、使用说明和本机对应的脚本。校验不符或系统拦截就停止。仅允许脚本从固定来源下载依赖、中文检索模型和缺失的官方 Obsidian，保持签名校验。Windows 在 YiLite 文件夹用普通 64 位 PowerShell 运行 .\install-windows.cmd，Mac 运行 /bin/bash ./install-mac.sh。只选一个入口。没有执行权限就指导我完整解压后双击对应的安装入口。
 
-只安装到独立的 YiLite12，保留旧库和已有应用，不读取旧笔记或密钥，不覆盖全局配置。需要登录、信任、系统授权和确认保存时交给我本人。按真实输出说明安装、示例检索重开与 Obsidian 验证结果。告诉我 Workspace 和 Vault 的准确位置，带我用 Codex 和支持本地工作区的 Antigravity 打开同一 Workspace，用 Obsidian 打开 Vault。工具接通后用 yilite 查询「查第八期，继续剪片」，按返回的版本和位置读原文，说明已完成事项、下一步和来源。未实测的环节请明确告诉我。
+使用独立的 YiLite13，不读取或合并旧库，不动全局设置，不扫描本机资料。引导我用 Obsidian 打开 Vault，用当前 Agent 打开 Workspace。优先使用本地 MCP stdio，按当前客户端支持的方式在本机导入 Workspace/.mcp.json 中的服务配置。没有 MCP 但可以运行本机程序时，用 Workspace 内的 ./yilite 或 .\yilite.cmd，通过标准输入传一行 UTF-8 JSON。不要把任何笔记或密钥拼到命令行。两种方式只选一种。
+
+只用虚构示例查询「查第八期，继续剪片」，按命中版本读结果。只报告安装、接入、检索的通过或失败类别，以及虚构示例的进度结论和必要的下一步。不要输出私人文件、完整原文、实际路径、设备信息、账号、配置、日志或凭据。登录、信任、授权和确认保存都由我本人操作。
 ```
 
-首次安装需要访问 GitHub、PyPI 和 Hugging Face。Lite 免费，AI 客户端和账号由你自行准备。下载与安装优先使用普通账户，遇到系统阻拦请先核对来源。
+## 也可以手动安装
 
-**从旧版升级**　新旧版本各有独立的笔记文件夹。备份后，可以把选定的 Markdown 文件复制到新仓库的「我的笔记」这一层。遇到同名笔记请先将副本改名。
+[下载完整包](https://github.com/flaltangyi/yilite/releases/download/v1.3.0/YiLite-1.3.0-Windows-x64-Mac-arm64.zip)，全部解压，打开 YiLite 文件夹里的「从这里开始.html」。Windows 用户可双击「Windows安装.cmd」，Mac 用户可双击「Mac安装.command」。已经由助手安装的用户无需再运行。
 
-[使用说明](YiLite/使用说明.md) · [文件校验清单](YiLite/SHA256SUMS.txt) · [两端验收说明](README.md#本次验收)
+## 接入你正在用的助手
+
+- **支持本地 MCP stdio**　优先打开新 Workspace。如果助手需要手动添加服务，在本机按客户端要求导入 `Workspace/.mcp.json` 中的 `mcpServers.yilite`，或把其中的 `command`、`args` 填到本机的对应字段。只启用一份配置。不要把配置内容粘贴到聊天或公开问题区。
+- **能运行本地程序**　在 Workspace 里用 Windows 的 `.\yilite.cmd` 或 Mac 的 `./yilite`。给程序的标准输入传一行 UTF-8 JSON，读取标准输出的一行 JSON。查询示例见下。
+- **仅能网页聊天**　若助手没有本机访问能力，可以指导你安装，无法直接查询本机资料。
+
+```json
+{"tool":"search_notes","arguments":{"query":"查第八期，继续剪片"}}
+```
+
+只把允许助手看到的结果放入新库。请先用虚构示例体验。使用在线助手时，输入的问题及工具结果可能发送给它的模型服务。内置规则无法判断所有姓名、业务细节和其他隐私。
+
+[使用说明与四个工具](YiLite/使用说明.md) · [校验清单](YiLite/SHA256SUMS.txt) · [跨入口自动验证](https://github.com/flaltangyi/yilite/actions/runs/49110009834)
