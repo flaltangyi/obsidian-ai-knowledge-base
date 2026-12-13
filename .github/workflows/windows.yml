@@ -1,0 +1,23 @@
+name: Windows x64
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "YiLite/**"
+      - "tests/**"
+
+permissions:
+  contents: read
+
+jobs:
+  local-vault:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install as a standard user and test two local MCP sessions
+        shell: pwsh
+        run: ./tests/windows_ci.ps1
