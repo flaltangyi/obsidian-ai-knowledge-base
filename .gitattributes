@@ -1,0 +1,4 @@
+# Preserve all archive bytes, including CRLF batch files and LF note fingerprints.
+*.ps1 text eol=lf
+*.yml text eol=lf
+/YiLite/** -text

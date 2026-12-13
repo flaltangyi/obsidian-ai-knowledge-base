@@ -1,0 +1,7 @@
+请在这台电脑安装「毅直有办法 · 知识库 Lite 1.1.1」。我已完整解压，并用能访问本机文件和终端的 AI 打开了 YiLite 文件夹。
+
+先检查系统、架构、使用说明.md 和本平台安装脚本。按 UTF-8 读取 SHA256SUMS.txt，核对清单内每个文件。允许使用脚本列出的下载地址和校验值，含 Hugging Face 上 CompendiumLabs 提供的中文模型。在我的普通账户安装，保留原库、原有应用、系统 Python 和全局 AI 配置，不读取原笔记和凭据，不申请管理员权限，不换源。
+
+Windows 10 2004 以上或 Windows 11 x64 用普通 64 位 PowerShell 运行 .\install-windows.cmd，目录是 %LOCALAPPDATA%\YiLite11。Apple 芯片 Mac（macOS 14 以上）运行 /bin/bash ./install-mac.sh，目录是 ~/YiLite11。若 AI 无权安装，让我本人从解压目录双击 Windows安装.cmd 或 Mac安装.command，只选一个入口。已有 Obsidian 就复用，否则引导我完成官方安装，Windows 选择仅为我安装。遇到安全拦截、版本冲突、校验或运行错误就停在该步，说明原因和下一步，勿删库或重装。
+
+按输出核对 CASE_REOPEN、APP_VERIFIED、WORKSPACE、VAULT。给我两个文件夹的完整路径。请指导我在 Obsidian 里打开 Vault，并让 Codex 和支持本地工作区 MCP 的 Antigravity 打开同一个 Workspace。客户端由我安装和登录，信任及授权由我本人完成。工具接通后，用 yilite 查询「查第八期，继续剪片」，打开相关原文，逐项列出谁做、做什么、进度和下一步，注明来源。只查询历史示例，未验证的步骤如实说明。
